@@ -634,6 +634,11 @@ func focusIndicatorChecks() {
         let t = WindowTarget(windowID: 42, pid: 10, bundleID: "a", isStandardWindow: true)
         model.decided(.focus(t), succeeded: true, nowMs: 100)
         check(model.trackedWindowID == 42, "Indicator tracks successful focus")
+        check(!model.tracksForTick(enabled: false), "Indicator disabled border does not track for tick")
+        check(model.tracksForTick(enabled: true), "Indicator enabled border tracks for tick")
+        model.reset()
+        check(!model.tracksForTick(enabled: false), "Reset indicator disabled border does not track for tick")
+        check(!model.tracksForTick(enabled: true), "Reset indicator enabled border does not track for tick")
     }
 
     // 2. Indicator frame converts

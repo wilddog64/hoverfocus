@@ -394,7 +394,7 @@ public final class HoverFocusController: FocusControlling {
         let since = lastPointerEventMs.map { now >= $0 ? now - $0 : 0 }
         guard let interval = TickPolicy.interval(
             candidatePending: engine.hasPendingCandidate,
-            tracked: indicator.trackedWindowID != nil,
+            tracked: indicator.tracksForTick(enabled: indicatorEnabled),
             msSinceLastPointerEvent: since
         ) else {
             timer?.invalidate()

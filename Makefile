@@ -35,9 +35,18 @@ bundle: build icon
 	cp build/AppIcon.icns build/HoverFocus.app/Contents/Resources/AppIcon.icns
 	@id="$$CODESIGN_IDENTITY"; \
 	if [ -z "$$id" ]; then \
-		if "$$SECURITY" find-identity -p codesigning 2>/dev/null | grep -Fq "\"$$SIGNING_NAME\""; then \
+		out=$$("$$SECURITY" find-identity -p codesigning); rc=$$?; \
+		if [ "$$rc" -ne 0 ]; then \
+			echo "hoverfocus: could not list signing identities (security exit $$rc)." >&2; \
+			rm -rf build/HoverFocus.app; rm -f build/.codesign-identity; exit 1; \
+		fi; \
+		if printf '%s\n' "$$out" | grep -Fq "\"$$SIGNING_NAME\""; then \
 			id="$$SIGNING_NAME"; \
 		else \
+			if [ -d "$$APPDIR/HoverFocus.app" ] && "$$CODESIGN" -dvv "$$APPDIR/HoverFocus.app" 2>&1 | grep -Fxq "Authority=$$SIGNING_NAME"; then \
+				echo "hoverfocus: the installed HoverFocus.app is signed by \"$$SIGNING_NAME\" but that identity was not found; refusing to build ad-hoc (it would drop the Accessibility grant). Run make signing-identity at this Mac's keyboard, or pass CODESIGN_IDENTITY=- to build ad-hoc on purpose." >&2; \
+				rm -rf build/HoverFocus.app; rm -f build/.codesign-identity; exit 1; \
+			fi; \
 			id="-"; \
 		fi; \
 	fi; \

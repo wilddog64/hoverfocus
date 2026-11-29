@@ -17,6 +17,10 @@ public struct FocusIndicatorModel: Sendable, Equatable {
 
     public init() {}
 
+    public func tracksForTick(enabled: Bool) -> Bool {
+        enabled && trackedWindowID != nil
+    }
+
     public mutating func decided(_ decision: Decision, succeeded: Bool, nowMs: UInt64) {
         switch decision {
         case .focus(let target):
