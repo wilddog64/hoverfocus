@@ -29,6 +29,8 @@ make bundle CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)"
 
 Run `make signing-identity` once at the Mac (Keychain prompt: enter the login password, click **Always Allow**), then `make install`; later builds keep the Accessibility grant. Without it builds are ad-hoc and each install needs a re-grant.
 
+The first keyboard install after `make signing-identity` may show “codesign wants to access key "id" in your keychain”; enter your login password and choose **Always Allow** once.
+
 Signing with the local identity needs the login Keychain unlocked, so run `make install` at the Mac's keyboard; over SSH it stops with a message rather than installing an unsigned build. `CODESIGN_IDENTITY=-` opts into an ad-hoc build, which needs an Accessibility re-grant.
 
 ```bash
@@ -39,6 +41,8 @@ make install
 This installs `HoverFocus.app` into `~/Applications/` and registers a user LaunchAgent in `~/Library/LaunchAgents/com.wilddog64.hoverfocus.plist`. You can customize the target directories with `APPDIR` and `AGENTDIR`.
 
 Re-installing with `make install` while HoverFocus is running is safe: it unloads the existing agent and waits for it to stop before bootstrapping the new one.
+
+From SSH, `make install` restarts an already-running HoverFocus with `launchctl kickstart` (no sudo); if HoverFocus is not running it prints the commands to load it.
 
 In a non-GUI session (such as over SSH or in a tmux session where `launchctl managername` is not `Aqua`), the files are installed but the LaunchAgent is not loaded directly. `make install` prints the `sudo launchctl asuser` commands to load the agent:
 

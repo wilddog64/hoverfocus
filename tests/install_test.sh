@@ -56,6 +56,12 @@ case "$cmd" in
             exit 113
         fi
         ;;
+    kickstart)
+        if [ -f "$root/kickstart.fail" ]; then
+            exit 1
+        fi
+        exit 0
+        ;;
     *)
         exit 0
         ;;
@@ -257,7 +263,7 @@ reset_scratch() {
            "$root/security.log" "$root/codesign.log" "$root/openssl.log" \
            "$root/security.state" "$root/security.import-noop" \
            "$root/req.cnf.seen" "$root/req_dir_mode" \
-           "$root/codesign.fail" "$root/codesign.fail-any"
+           "$root/codesign.fail" "$root/codesign.fail-any" "$root/kickstart.fail"
     mkdir -p "$root/home"
     export HOME="$root/home"
     APPDIR="$root/home/Applications"
@@ -278,7 +284,7 @@ expected_bootstrap="bootstrap gui/$uid $AGENTDIR/com.wilddog64.hoverfocus.plist"
 reset_scratch
 
 # Snapshot path list under $root (excluding stub logs, states and $root/stubs)
-find "$root" ! -name "launchctl.log" ! -name "sudo.log" ! -name "security.log" ! -name "codesign.log" ! -name "openssl.log" ! -name "security.state" ! -name "security.import-noop" ! -name "req.cnf.seen" ! -name "req_dir_mode" ! -name "codesign.fail" ! -name "codesign.fail-any" ! -path "$root/stubs" ! -path "$root/stubs/*" | sort > "$snapshot_file"
+find "$root" ! -name "launchctl.log" ! -name "sudo.log" ! -name "security.log" ! -name "codesign.log" ! -name "openssl.log" ! -name "security.state" ! -name "security.import-noop" ! -name "req.cnf.seen" ! -name "req_dir_mode" ! -name "codesign.fail" ! -name "codesign.fail-any" ! -name "kickstart.fail" ! -path "$root/stubs" ! -path "$root/stubs/*" | sort > "$snapshot_file"
 
 # Run make install twice
 make install APPDIR="$APPDIR" AGENTDIR="$AGENTDIR" LAUNCHCTL="$LAUNCHCTL" HOME="$HOME" CODESIGN="$CODESIGN" OPENSSL="$OPENSSL"
@@ -337,7 +343,7 @@ fi
 [ ! -e "$AGENTDIR/com.wilddog64.hoverfocus.plist" ] || { echo "Plist still exists after uninstall" >&2; exit 1; }
 
 # Path list equals the snapshot
-find "$root" ! -name "launchctl.log" ! -name "sudo.log" ! -name "security.log" ! -name "codesign.log" ! -name "openssl.log" ! -name "security.state" ! -name "security.import-noop" ! -name "req.cnf.seen" ! -name "req_dir_mode" ! -name "codesign.fail" ! -name "codesign.fail-any" ! -path "$root/stubs" ! -path "$root/stubs/*" | sort > "$current_file"
+find "$root" ! -name "launchctl.log" ! -name "sudo.log" ! -name "security.log" ! -name "codesign.log" ! -name "openssl.log" ! -name "security.state" ! -name "security.import-noop" ! -name "req.cnf.seen" ! -name "req_dir_mode" ! -name "codesign.fail" ! -name "codesign.fail-any" ! -name "kickstart.fail" ! -path "$root/stubs" ! -path "$root/stubs/*" | sort > "$current_file"
 if ! cmp -s "$snapshot_file" "$current_file"; then
     echo "Path list differs from snapshot after uninstall:" >&2
     diff "$snapshot_file" "$current_file" >&2 || true
@@ -408,7 +414,7 @@ echo "case 3: PASS"
 # ==============================================================================
 reset_scratch
 echo "Background" > "$root/managername"
-find "$root" ! -name "launchctl.log" ! -name "sudo.log" ! -name "security.log" ! -name "codesign.log" ! -name "openssl.log" ! -name "security.state" ! -name "security.import-noop" ! -name "req.cnf.seen" ! -name "req_dir_mode" ! -name "codesign.fail" ! -name "codesign.fail-any" ! -path "$root/stubs" ! -path "$root/stubs/*" | sort > "$snapshot_file"
+find "$root" ! -name "launchctl.log" ! -name "sudo.log" ! -name "security.log" ! -name "codesign.log" ! -name "openssl.log" ! -name "security.state" ! -name "security.import-noop" ! -name "req.cnf.seen" ! -name "req_dir_mode" ! -name "codesign.fail" ! -name "codesign.fail-any" ! -name "kickstart.fail" ! -path "$root/stubs" ! -path "$root/stubs/*" | sort > "$snapshot_file"
 
 ssh_err=$(mktemp)
 make install APPDIR="$APPDIR" AGENTDIR="$AGENTDIR" LAUNCHCTL="$LAUNCHCTL" HOME="$HOME" CODESIGN="$CODESIGN" OPENSSL="$OPENSSL" 2>"$ssh_err"
@@ -418,6 +424,10 @@ make install APPDIR="$APPDIR" AGENTDIR="$AGENTDIR" LAUNCHCTL="$LAUNCHCTL" HOME="
 
 if grep -q "^bootout" "$root/launchctl.log" 2>/dev/null || grep -q "^bootstrap" "$root/launchctl.log" 2>/dev/null; then
     echo "Unexpected bootout or bootstrap in launchctl.log during SSH install" >&2
+    exit 1
+fi
+if grep -q "^kickstart" "$root/launchctl.log" 2>/dev/null; then
+    echo "Unexpected kickstart for unloaded agent" >&2
     exit 1
 fi
 
@@ -457,7 +467,7 @@ echo "case 4: PASS"
 reset_scratch
 odd_appdir="$root/home/Apps & Co|x <y> 'z'"
 mkdir -p "$odd_appdir"
-find "$root" ! -name "launchctl.log" ! -name "sudo.log" ! -name "security.log" ! -name "codesign.log" ! -name "openssl.log" ! -name "security.state" ! -name "security.import-noop" ! -name "req.cnf.seen" ! -name "req_dir_mode" ! -name "codesign.fail" ! -name "codesign.fail-any" ! -path "$root/stubs" ! -path "$root/stubs/*" | sort > "$snapshot_file"
+find "$root" ! -name "launchctl.log" ! -name "sudo.log" ! -name "security.log" ! -name "codesign.log" ! -name "openssl.log" ! -name "security.state" ! -name "security.import-noop" ! -name "req.cnf.seen" ! -name "req_dir_mode" ! -name "codesign.fail" ! -name "codesign.fail-any" ! -name "kickstart.fail" ! -path "$root/stubs" ! -path "$root/stubs/*" | sort > "$snapshot_file"
 
 make install APPDIR="$odd_appdir" AGENTDIR="$AGENTDIR" LAUNCHCTL="$LAUNCHCTL" HOME="$HOME" CODESIGN="$CODESIGN" OPENSSL="$OPENSSL"
 plutil -lint "$AGENTDIR/com.wilddog64.hoverfocus.plist"
@@ -472,7 +482,7 @@ make uninstall APPDIR="$odd_appdir" AGENTDIR="$AGENTDIR" LAUNCHCTL="$LAUNCHCTL" 
 [ ! -e "$AGENTDIR/com.wilddog64.hoverfocus.plist" ] || { echo "Plist still exists after odd path uninstall" >&2; exit 1; }
 assert_no_sudo
 
-find "$root" ! -name "launchctl.log" ! -name "sudo.log" ! -name "security.log" ! -name "codesign.log" ! -name "openssl.log" ! -name "security.state" ! -name "security.import-noop" ! -name "req.cnf.seen" ! -name "req_dir_mode" ! -name "codesign.fail" ! -name "codesign.fail-any" ! -path "$root/stubs" ! -path "$root/stubs/*" | sort > "$current_file"
+find "$root" ! -name "launchctl.log" ! -name "sudo.log" ! -name "security.log" ! -name "codesign.log" ! -name "openssl.log" ! -name "security.state" ! -name "security.import-noop" ! -name "req.cnf.seen" ! -name "req_dir_mode" ! -name "codesign.fail" ! -name "codesign.fail-any" ! -name "kickstart.fail" ! -path "$root/stubs" ! -path "$root/stubs/*" | sort > "$current_file"
 if ! cmp -s "$snapshot_file" "$current_file"; then
     echo "Path list differs from snapshot after odd path uninstall:" >&2
     diff "$snapshot_file" "$current_file" >&2 || true
@@ -500,7 +510,7 @@ echo "case 6: PASS"
 # ==============================================================================
 # make install APPDIR= exits non-zero and changes nothing
 reset_scratch
-snapshot_before=$(find "$root" ! -name "launchctl.log" ! -name "sudo.log" ! -name "security.log" ! -name "codesign.log" ! -name "openssl.log" ! -name "security.state" ! -name "security.import-noop" ! -name "req.cnf.seen" ! -name "req_dir_mode" ! -name "codesign.fail" ! -name "codesign.fail-any" ! -path "$root/stubs" ! -path "$root/stubs/*" | sort)
+snapshot_before=$(find "$root" ! -name "launchctl.log" ! -name "sudo.log" ! -name "security.log" ! -name "codesign.log" ! -name "openssl.log" ! -name "security.state" ! -name "security.import-noop" ! -name "req.cnf.seen" ! -name "req_dir_mode" ! -name "codesign.fail" ! -name "codesign.fail-any" ! -name "kickstart.fail" ! -path "$root/stubs" ! -path "$root/stubs/*" | sort)
 refusal_err=$(mktemp)
 if make install APPDIR="" AGENTDIR="$AGENTDIR" LAUNCHCTL="$LAUNCHCTL" HOME="$HOME" CODESIGN="$CODESIGN" OPENSSL="$OPENSSL" 2>"$refusal_err"; then
     echo "make install APPDIR= unexpectedly succeeded" >&2
@@ -513,7 +523,7 @@ if ! grep -q "APPDIR and AGENTDIR must not be empty" "$refusal_err"; then
     exit 1
 fi
 rm -f "$refusal_err"
-snapshot_after=$(find "$root" ! -name "launchctl.log" ! -name "sudo.log" ! -name "security.log" ! -name "codesign.log" ! -name "openssl.log" ! -name "security.state" ! -name "security.import-noop" ! -name "req.cnf.seen" ! -name "req_dir_mode" ! -name "codesign.fail" ! -name "codesign.fail-any" ! -path "$root/stubs" ! -path "$root/stubs/*" | sort)
+snapshot_after=$(find "$root" ! -name "launchctl.log" ! -name "sudo.log" ! -name "security.log" ! -name "codesign.log" ! -name "openssl.log" ! -name "security.state" ! -name "security.import-noop" ! -name "req.cnf.seen" ! -name "req_dir_mode" ! -name "codesign.fail" ! -name "codesign.fail-any" ! -name "kickstart.fail" ! -path "$root/stubs" ! -path "$root/stubs/*" | sort)
 if [ "$snapshot_before" != "$snapshot_after" ]; then
     echo "make install APPDIR= changed paths" >&2
     exit 1
@@ -802,5 +812,55 @@ if grep -q "already present" "$script_out"; then echo "case 12: certificate-only
 grep -Fq '<req>' "$root/openssl.log"
 rm -f "$script_out"
 echo "case 12: PASS"
+
+
+# ==============================================================================
+# Case 13a: SSH session with loaded agent restarts via kickstart
+# ==============================================================================
+reset_scratch
+echo "Background" > "$root/managername"
+echo "1" > "$root/print_loaded"
+ssh_out=$(mktemp)
+ssh_err=$(mktemp)
+make install APPDIR="$APPDIR" AGENTDIR="$AGENTDIR" LAUNCHCTL="$LAUNCHCTL" HOME="$HOME" CODESIGN="$CODESIGN" OPENSSL="$OPENSSL" >"$ssh_out" 2>"$ssh_err"
+[ "$(grep -c "^kickstart -k gui/$uid/com.wilddog64.hoverfocus$" "$root/launchctl.log")" -eq 1 ]
+if grep -Eq "^(bootout|bootstrap)" "$root/launchctl.log"; then echo "Unexpected bootout/bootstrap in loaded SSH install" >&2; exit 1; fi
+if grep -Fqi "sudo launchctl" "$ssh_out" "$ssh_err"; then echo "Unexpected sudo command in loaded SSH install" >&2; exit 1; fi
+grep -Fq "restarted the running agent" "$ssh_out"
+assert_no_sudo
+rm -f "$ssh_out" "$ssh_err"
+echo "case 13a: PASS"
+
+# Case 13b: kickstart failure falls back to SSH load instructions
+reset_scratch
+echo "Background" > "$root/managername"
+echo "1" > "$root/print_loaded"
+touch "$root/kickstart.fail"
+ssh_out=$(mktemp)
+ssh_err=$(mktemp)
+make install APPDIR="$APPDIR" AGENTDIR="$AGENTDIR" LAUNCHCTL="$LAUNCHCTL" HOME="$HOME" CODESIGN="$CODESIGN" OPENSSL="$OPENSSL" >"$ssh_out" 2>"$ssh_err"
+grep -Fq "launchctl kickstart failed" "$ssh_err"
+expected_ssh_bootstrap="sudo launchctl asuser $uid launchctl bootstrap gui/$uid '$AGENTDIR/com.wilddog64.hoverfocus.plist'"
+grep -Fq "$expected_ssh_bootstrap" "$ssh_err"
+assert_no_sudo
+rm -f "$ssh_out" "$ssh_err"
+echo "case 13b: PASS"
+
+# Case 14a: named identity explains the Keychain prompt
+reset_scratch
+echo "present" > "$root/security.state"
+hint_out=$(mktemp)
+make bundle CODESIGN="$CODESIGN" OPENSSL="$OPENSSL" >"$hint_out"
+grep -Fq "choose Always Allow" "$hint_out"
+rm -f "$hint_out"
+echo "case 14a: PASS"
+
+# Case 14b: ad-hoc signing has no Keychain prompt hint
+reset_scratch
+hint_out=$(mktemp)
+make bundle CODESIGN_IDENTITY=- CODESIGN="$CODESIGN" OPENSSL="$OPENSSL" >"$hint_out"
+if grep -Fq "Always Allow" "$hint_out"; then echo "Unexpected Always Allow hint for ad-hoc signing" >&2; exit 1; fi
+rm -f "$hint_out"
+echo "case 14b: PASS"
 
 echo "install_test passed"

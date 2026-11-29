@@ -44,7 +44,7 @@ bundle: build icon
 	if [ "$$id" = "-" ]; then \
 		echo "hoverfocus: signing with ad-hoc (-)"; \
 	else \
-		echo "hoverfocus: signing with $$id"; \
+		echo "hoverfocus: signing with \"$$id\". If macOS asks for your login password to let codesign use a key named \"id\", enter it and choose Always Allow; later installs then sign without asking."; \
 	fi; \
 	rm -f build/.codesign-identity; \
 	if ! "$$CODESIGN" --force --sign "$$id" build/HoverFocus.app; then \
@@ -78,6 +78,14 @@ install: bundle
 	fi
 	@mgr=$$("$$LAUNCHCTL" managername 2>/dev/null || true); \
 	if [ "$$mgr" != "Aqua" ]; then \
+		if "$$LAUNCHCTL" print gui/$$(id -u)/com.wilddog64.hoverfocus >/dev/null 2>&1; then \
+			if "$$LAUNCHCTL" kickstart -k gui/$$(id -u)/com.wilddog64.hoverfocus; then \
+				echo "hoverfocus: restarted the running agent from this session (launchctl kickstart); no sudo needed."; \
+				exit 0; \
+			else \
+				rc=$$?; echo "hoverfocus: launchctl kickstart failed (rc $$rc)." >&2; \
+			fi; \
+		fi; \
 		echo "hoverfocus: not a GUI login session (launchctl managername: $$mgr); files are installed but the agent is not loaded." >&2; \
 		echo "To load it from this session, run:" >&2; \
 		echo "  sudo launchctl asuser $$(id -u) launchctl bootout gui/$$(id -u)/com.wilddog64.hoverfocus" >&2; \
