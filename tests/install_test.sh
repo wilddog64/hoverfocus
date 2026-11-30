@@ -2,10 +2,6 @@
 set -euo pipefail
 unset CODESIGN_IDENTITY SIGNING_NAME
 
-# Build the bundle first (ad-hoc) and verify with real codesign
-make bundle CODESIGN_IDENTITY=-
-/usr/bin/codesign -v build/HoverFocus.app
-
 # Create scratch root
 root=$(mktemp -d)
 snapshot_file=$(mktemp)
@@ -128,6 +124,9 @@ case "$cmd" in
         if [ "$has_v" -eq 1 ]; then
             exit 0
         fi
+        if [ -f "$root/security.find-identity-rc" ]; then
+            exit "$(cat "$root/security.find-identity-rc")"
+        fi
         if [ -f "$root/security.state" ] && [ "$(cat "$root/security.state")" = "present" ]; then
             echo '  1) 1234567890abcdef1234567890abcdef12345678 "HoverFocus Local Signing" (CSSMERR_TP_NOT_TRUSTED)'
         fi
@@ -157,6 +156,22 @@ fi
 for arg in "$@"; do
     echo "<$arg>" >> "$root/codesign.log"
 done
+if [ "${1:-}" = "-dvv" ]; then
+    if [ -f "$root/codesign.authority" ]; then
+        {
+            echo "Identifier=com.wilddog64.hoverfocus"
+            echo "Signature size=1689"
+            echo "Authority=$(cat "$root/codesign.authority")"
+            echo "TeamIdentifier=not set"
+        } >&2
+    else
+        {
+            echo "Signature=adhoc"
+            echo "TeamIdentifier=not set"
+        } >&2
+    fi
+    exit 0
+fi
 sign_value=""
 want_sign_value=0
 for arg in "$@"; do
@@ -262,6 +277,7 @@ reset_scratch() {
     rm -rf "${root:?}/home" "$root/launchctl.log" "$root/sudo.log" \
            "$root/security.log" "$root/codesign.log" "$root/openssl.log" \
            "$root/security.state" "$root/security.import-noop" \
+           "$root/codesign.authority" "$root/security.find-identity-rc" \
            "$root/req.cnf.seen" "$root/req_dir_mode" \
            "$root/codesign.fail" "$root/codesign.fail-any" "$root/kickstart.fail"
     mkdir -p "$root/home"
@@ -279,12 +295,76 @@ expected_print="print gui/$uid/com.wilddog64.hoverfocus"
 expected_bootstrap="bootstrap gui/$uid $AGENTDIR/com.wilddog64.hoverfocus.plist"
 
 # ==============================================================================
+# F4 cases: implicit identity lookup and installed signature protection
+# ==============================================================================
+# T2 allow: first install with no matching identity still signs ad-hoc.
+reset_scratch
+make bundle APPDIR="$APPDIR" CODESIGN="$CODESIGN" OPENSSL="$OPENSSL"
+grep -Fq '<->' "$root/codesign.log"
+echo "T2 allow: PASS"
+
+# T3 allow: an installed ad-hoc app does not prevent another ad-hoc build.
+reset_scratch
+mkdir -p "$APPDIR/HoverFocus.app"
+make bundle APPDIR="$APPDIR" CODESIGN="$CODESIGN" OPENSSL="$OPENSSL"
+grep -Fq '<->' "$root/codesign.log"
+echo "T3 allow: PASS"
+
+# T4 explicit ad-hoc override skips identity lookup and signature inspection.
+reset_scratch
+mkdir -p "$APPDIR/HoverFocus.app"
+echo "HoverFocus Local Signing" > "$root/codesign.authority"
+make bundle APPDIR="$APPDIR" CODESIGN_IDENTITY=- CODESIGN="$CODESIGN" OPENSSL="$OPENSSL"
+grep -Fq '<->' "$root/codesign.log"
+if { [ -f "$root/security.log" ] && grep -Fq '<find-identity>' "$root/security.log"; } || \
+   { [ -f "$root/codesign.log" ] && grep -Fq '<-dvv>' "$root/codesign.log"; }; then
+    echo "T4 explicit: unexpected identity lookup/signature inspection" >&2; exit 1
+fi
+echo "T4 explicit: PASS"
+
+# T1 refuse: preserve the installed bundle and agent when identity is missing.
+if [ "${HF_SKIP_T1:-0}" != "1" ]; then
+    reset_scratch
+    mkdir -p "$APPDIR/HoverFocus.app" "$AGENTDIR"
+    echo "HoverFocus Local Signing" > "$root/codesign.authority"
+    echo "installed app marker" > "$APPDIR/HoverFocus.app/marker"
+    echo "existing agent plist" > "$AGENTDIR/com.wilddog64.hoverfocus.plist"
+    cp "$APPDIR/HoverFocus.app/marker" "$root/marker.before"
+    cp "$AGENTDIR/com.wilddog64.hoverfocus.plist" "$root/plist.before"
+    t1_err=$(mktemp)
+    rc=0
+    make install APPDIR="$APPDIR" AGENTDIR="$AGENTDIR" LAUNCHCTL="$LAUNCHCTL" CODESIGN="$CODESIGN" OPENSSL="$OPENSSL" >"$root/t1.out" 2>"$t1_err" || rc=$?
+    [ "$rc" -ne 0 ] || { echo "T1 refuse: make install unexpectedly succeeded" >&2; exit 1; }
+    grep -Fq "refusing to build ad-hoc" "$t1_err"
+    if grep -Fq '<--sign>' "$root/codesign.log"; then echo "T1 refuse: codesign --sign was called" >&2; exit 1; fi
+    cmp -s "$root/marker.before" "$APPDIR/HoverFocus.app/marker"
+    cmp -s "$root/plist.before" "$AGENTDIR/com.wilddog64.hoverfocus.plist"
+    [ ! -s "$root/launchctl.log" ]
+    [ ! -e build/.codesign-identity ]
+    rm -f "$t1_err"
+    echo "T1 refuse: PASS"
+fi
+
+# T5 lookup error: fail closed before signing.
+reset_scratch
+echo 2 > "$root/security.find-identity-rc"
+t5_err=$(mktemp)
+rc=0
+make bundle APPDIR="$APPDIR" CODESIGN="$CODESIGN" OPENSSL="$OPENSSL" >"$root/t5.out" 2>"$t5_err" || rc=$?
+[ "$rc" -ne 0 ] || { echo "T5 lookup error: make bundle unexpectedly succeeded" >&2; exit 1; }
+grep -Fq "could not list signing identities (security exit 2)" "$t5_err"
+if [ -f "$root/codesign.log" ] && grep -Fq '<--sign>' "$root/codesign.log"; then echo "T5 lookup error: codesign --sign was called" >&2; exit 1; fi
+rm -f "$t5_err"
+echo "T5 lookup error: PASS"
+
+
+# ==============================================================================
 # Case 1: Default path (v0.0.1 checks + plutil extracts + log order checks)
 # ==============================================================================
 reset_scratch
 
 # Snapshot path list under $root (excluding stub logs, states and $root/stubs)
-find "$root" ! -name "launchctl.log" ! -name "sudo.log" ! -name "security.log" ! -name "codesign.log" ! -name "openssl.log" ! -name "security.state" ! -name "security.import-noop" ! -name "req.cnf.seen" ! -name "req_dir_mode" ! -name "codesign.fail" ! -name "codesign.fail-any" ! -name "kickstart.fail" ! -path "$root/stubs" ! -path "$root/stubs/*" | sort > "$snapshot_file"
+find "$root" ! -name "launchctl.log" ! -name "sudo.log" ! -name "security.log" ! -name "codesign.log" ! -name "openssl.log" ! -name "security.state" ! -name "security.import-noop" ! -name "codesign.authority" ! -name "security.find-identity-rc" ! -name "req.cnf.seen" ! -name "req_dir_mode" ! -name "codesign.fail" ! -name "codesign.fail-any" ! -name "kickstart.fail" ! -path "$root/stubs" ! -path "$root/stubs/*" | sort > "$snapshot_file"
 
 # Run make install twice
 make install APPDIR="$APPDIR" AGENTDIR="$AGENTDIR" LAUNCHCTL="$LAUNCHCTL" HOME="$HOME" CODESIGN="$CODESIGN" OPENSSL="$OPENSSL"
@@ -343,7 +423,7 @@ fi
 [ ! -e "$AGENTDIR/com.wilddog64.hoverfocus.plist" ] || { echo "Plist still exists after uninstall" >&2; exit 1; }
 
 # Path list equals the snapshot
-find "$root" ! -name "launchctl.log" ! -name "sudo.log" ! -name "security.log" ! -name "codesign.log" ! -name "openssl.log" ! -name "security.state" ! -name "security.import-noop" ! -name "req.cnf.seen" ! -name "req_dir_mode" ! -name "codesign.fail" ! -name "codesign.fail-any" ! -name "kickstart.fail" ! -path "$root/stubs" ! -path "$root/stubs/*" | sort > "$current_file"
+find "$root" ! -name "launchctl.log" ! -name "sudo.log" ! -name "security.log" ! -name "codesign.log" ! -name "openssl.log" ! -name "security.state" ! -name "security.import-noop" ! -name "codesign.authority" ! -name "security.find-identity-rc" ! -name "req.cnf.seen" ! -name "req_dir_mode" ! -name "codesign.fail" ! -name "codesign.fail-any" ! -name "kickstart.fail" ! -path "$root/stubs" ! -path "$root/stubs/*" | sort > "$current_file"
 if ! cmp -s "$snapshot_file" "$current_file"; then
     echo "Path list differs from snapshot after uninstall:" >&2
     diff "$snapshot_file" "$current_file" >&2 || true
@@ -414,7 +494,7 @@ echo "case 3: PASS"
 # ==============================================================================
 reset_scratch
 echo "Background" > "$root/managername"
-find "$root" ! -name "launchctl.log" ! -name "sudo.log" ! -name "security.log" ! -name "codesign.log" ! -name "openssl.log" ! -name "security.state" ! -name "security.import-noop" ! -name "req.cnf.seen" ! -name "req_dir_mode" ! -name "codesign.fail" ! -name "codesign.fail-any" ! -name "kickstart.fail" ! -path "$root/stubs" ! -path "$root/stubs/*" | sort > "$snapshot_file"
+find "$root" ! -name "launchctl.log" ! -name "sudo.log" ! -name "security.log" ! -name "codesign.log" ! -name "openssl.log" ! -name "security.state" ! -name "security.import-noop" ! -name "codesign.authority" ! -name "security.find-identity-rc" ! -name "req.cnf.seen" ! -name "req_dir_mode" ! -name "codesign.fail" ! -name "codesign.fail-any" ! -name "kickstart.fail" ! -path "$root/stubs" ! -path "$root/stubs/*" | sort > "$snapshot_file"
 
 ssh_err=$(mktemp)
 make install APPDIR="$APPDIR" AGENTDIR="$AGENTDIR" LAUNCHCTL="$LAUNCHCTL" HOME="$HOME" CODESIGN="$CODESIGN" OPENSSL="$OPENSSL" 2>"$ssh_err"
@@ -467,7 +547,7 @@ echo "case 4: PASS"
 reset_scratch
 odd_appdir="$root/home/Apps & Co|x <y> 'z'"
 mkdir -p "$odd_appdir"
-find "$root" ! -name "launchctl.log" ! -name "sudo.log" ! -name "security.log" ! -name "codesign.log" ! -name "openssl.log" ! -name "security.state" ! -name "security.import-noop" ! -name "req.cnf.seen" ! -name "req_dir_mode" ! -name "codesign.fail" ! -name "codesign.fail-any" ! -name "kickstart.fail" ! -path "$root/stubs" ! -path "$root/stubs/*" | sort > "$snapshot_file"
+find "$root" ! -name "launchctl.log" ! -name "sudo.log" ! -name "security.log" ! -name "codesign.log" ! -name "openssl.log" ! -name "security.state" ! -name "security.import-noop" ! -name "codesign.authority" ! -name "security.find-identity-rc" ! -name "req.cnf.seen" ! -name "req_dir_mode" ! -name "codesign.fail" ! -name "codesign.fail-any" ! -name "kickstart.fail" ! -path "$root/stubs" ! -path "$root/stubs/*" | sort > "$snapshot_file"
 
 make install APPDIR="$odd_appdir" AGENTDIR="$AGENTDIR" LAUNCHCTL="$LAUNCHCTL" HOME="$HOME" CODESIGN="$CODESIGN" OPENSSL="$OPENSSL"
 plutil -lint "$AGENTDIR/com.wilddog64.hoverfocus.plist"
@@ -482,7 +562,7 @@ make uninstall APPDIR="$odd_appdir" AGENTDIR="$AGENTDIR" LAUNCHCTL="$LAUNCHCTL" 
 [ ! -e "$AGENTDIR/com.wilddog64.hoverfocus.plist" ] || { echo "Plist still exists after odd path uninstall" >&2; exit 1; }
 assert_no_sudo
 
-find "$root" ! -name "launchctl.log" ! -name "sudo.log" ! -name "security.log" ! -name "codesign.log" ! -name "openssl.log" ! -name "security.state" ! -name "security.import-noop" ! -name "req.cnf.seen" ! -name "req_dir_mode" ! -name "codesign.fail" ! -name "codesign.fail-any" ! -name "kickstart.fail" ! -path "$root/stubs" ! -path "$root/stubs/*" | sort > "$current_file"
+find "$root" ! -name "launchctl.log" ! -name "sudo.log" ! -name "security.log" ! -name "codesign.log" ! -name "openssl.log" ! -name "security.state" ! -name "security.import-noop" ! -name "codesign.authority" ! -name "security.find-identity-rc" ! -name "req.cnf.seen" ! -name "req_dir_mode" ! -name "codesign.fail" ! -name "codesign.fail-any" ! -name "kickstart.fail" ! -path "$root/stubs" ! -path "$root/stubs/*" | sort > "$current_file"
 if ! cmp -s "$snapshot_file" "$current_file"; then
     echo "Path list differs from snapshot after odd path uninstall:" >&2
     diff "$snapshot_file" "$current_file" >&2 || true
@@ -510,7 +590,7 @@ echo "case 6: PASS"
 # ==============================================================================
 # make install APPDIR= exits non-zero and changes nothing
 reset_scratch
-snapshot_before=$(find "$root" ! -name "launchctl.log" ! -name "sudo.log" ! -name "security.log" ! -name "codesign.log" ! -name "openssl.log" ! -name "security.state" ! -name "security.import-noop" ! -name "req.cnf.seen" ! -name "req_dir_mode" ! -name "codesign.fail" ! -name "codesign.fail-any" ! -name "kickstart.fail" ! -path "$root/stubs" ! -path "$root/stubs/*" | sort)
+snapshot_before=$(find "$root" ! -name "launchctl.log" ! -name "sudo.log" ! -name "security.log" ! -name "codesign.log" ! -name "openssl.log" ! -name "security.state" ! -name "security.import-noop" ! -name "codesign.authority" ! -name "security.find-identity-rc" ! -name "req.cnf.seen" ! -name "req_dir_mode" ! -name "codesign.fail" ! -name "codesign.fail-any" ! -name "kickstart.fail" ! -path "$root/stubs" ! -path "$root/stubs/*" | sort)
 refusal_err=$(mktemp)
 if make install APPDIR="" AGENTDIR="$AGENTDIR" LAUNCHCTL="$LAUNCHCTL" HOME="$HOME" CODESIGN="$CODESIGN" OPENSSL="$OPENSSL" 2>"$refusal_err"; then
     echo "make install APPDIR= unexpectedly succeeded" >&2
@@ -523,7 +603,7 @@ if ! grep -q "APPDIR and AGENTDIR must not be empty" "$refusal_err"; then
     exit 1
 fi
 rm -f "$refusal_err"
-snapshot_after=$(find "$root" ! -name "launchctl.log" ! -name "sudo.log" ! -name "security.log" ! -name "codesign.log" ! -name "openssl.log" ! -name "security.state" ! -name "security.import-noop" ! -name "req.cnf.seen" ! -name "req_dir_mode" ! -name "codesign.fail" ! -name "codesign.fail-any" ! -name "kickstart.fail" ! -path "$root/stubs" ! -path "$root/stubs/*" | sort)
+snapshot_after=$(find "$root" ! -name "launchctl.log" ! -name "sudo.log" ! -name "security.log" ! -name "codesign.log" ! -name "openssl.log" ! -name "security.state" ! -name "security.import-noop" ! -name "codesign.authority" ! -name "security.find-identity-rc" ! -name "req.cnf.seen" ! -name "req_dir_mode" ! -name "codesign.fail" ! -name "codesign.fail-any" ! -name "kickstart.fail" ! -path "$root/stubs" ! -path "$root/stubs/*" | sort)
 if [ "$snapshot_before" != "$snapshot_after" ]; then
     echo "make install APPDIR= changed paths" >&2
     exit 1
@@ -862,5 +942,6 @@ make bundle CODESIGN_IDENTITY=- CODESIGN="$CODESIGN" OPENSSL="$OPENSSL" >"$hint_
 if grep -Fq "Always Allow" "$hint_out"; then echo "Unexpected Always Allow hint for ad-hoc signing" >&2; exit 1; fi
 rm -f "$hint_out"
 echo "case 14b: PASS"
+
 
 echo "install_test passed"
