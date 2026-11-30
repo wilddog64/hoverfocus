@@ -7,9 +7,12 @@ SWIFT_BUILD_FLAGS ?=
 SECURITY ?= security
 CODESIGN ?= codesign
 OPENSSL ?= /usr/bin/openssl
+PGREP ?= /usr/bin/pgrep
+KILL ?= kill
+STRAY_WAIT_TRIES ?= 50
 SIGNING_NAME ?= HoverFocus Local Signing
 
-export APPDIR AGENTDIR LAUNCHCTL CODESIGN_IDENTITY BOOTOUT_WAIT_TRIES SECURITY CODESIGN OPENSSL SIGNING_NAME
+export APPDIR AGENTDIR LAUNCHCTL CODESIGN_IDENTITY BOOTOUT_WAIT_TRIES SECURITY CODESIGN OPENSSL PGREP KILL STRAY_WAIT_TRIES SIGNING_NAME
 
 .PHONY: all build selftest icon bundle install uninstall clean signing-identity
 
@@ -85,16 +88,38 @@ install: bundle
 		echo "then enable HoverFocus in System Settings > Privacy & Security > Accessibility."; \
 		echo "run \"make signing-identity\" once at this Mac's keyboard so later builds keep the grant."; \
 	fi
-	@mgr=$$("$$LAUNCHCTL" managername 2>/dev/null || true); \
+	@handle_strays() { \
+		mode="$$1"; agent_output="$$2"; agent_pid=""; quit_count=0; \
+		if [ "$$mode" = "quit" ] && [ -n "$$agent_output" ]; then agent_pid=$$(printf '%s\n' "$$agent_output" | awk '/^\tpid = [0-9]+$$/ { print $$3; exit }'); fi; \
+		pids=$$("$$PGREP" -x -U "$$(id -u)" hoverfocus); list_rc=$$?; \
+		if [ "$$list_rc" -eq 1 ]; then return 0; fi; \
+		if [ "$$list_rc" -ne 0 ]; then echo "hoverfocus: could not list running HoverFocus processes (pgrep rc $$list_rc); not loading the new build." >&2; return 1; fi; \
+		if [ "$$mode" = "warn" ]; then for pid in $$pids; do echo "hoverfocus: a HoverFocus that launchd did not start (pid $$pid) is still running the old build; quit it, then load the agent with the commands below." >&2; done; return 0; fi; \
+		for pid in $$pids; do \
+			[ -n "$$agent_pid" ] && [ "$$pid" = "$$agent_pid" ] && continue; \
+			"$$KILL" -TERM "$$pid" || true; \
+			tries=0; alive=1; \
+			while [ "$$tries" -lt "$$STRAY_WAIT_TRIES" ]; do \
+				if ! "$$KILL" -0 "$$pid" 2>/dev/null; then alive=0; break; fi; \
+				tries=$$((tries + 1)); sleep 0.1; \
+			done; \
+			if [ "$$alive" -eq 1 ]; then echo "hoverfocus: a HoverFocus that launchd did not start (pid $$pid) did not quit; quit it from its menu bar icon, then run make install again." >&2; return 1; fi; \
+			echo "hoverfocus: quit a HoverFocus that launchd did not start (pid $$pid) so the new build can run."; quit_count=$$((quit_count + 1)); \
+		done; \
+	}; \
+	mgr=$$("$$LAUNCHCTL" managername 2>/dev/null || true); \
 	if [ "$$mgr" != "Aqua" ]; then \
-		if "$$LAUNCHCTL" print gui/$$(id -u)/com.wilddog64.hoverfocus >/dev/null 2>&1; then \
+		if agent_output=$$("$$LAUNCHCTL" print gui/$$(id -u)/com.wilddog64.hoverfocus 2>/dev/null); then \
+			if ! handle_strays quit "$$agent_output"; then exit 1; fi; \
 			if "$$LAUNCHCTL" kickstart -k gui/$$(id -u)/com.wilddog64.hoverfocus; then \
 				echo "hoverfocus: restarted the running agent from this session (launchctl kickstart); no sudo needed."; \
 				exit 0; \
 			else \
-				rc=$$?; echo "hoverfocus: launchctl kickstart failed (rc $$rc)." >&2; \
+				rc=$$?; \
+				if [ "$$quit_count" -gt 0 ]; then echo "hoverfocus: no HoverFocus is running now (the old copy was quit and the agent did not restart)." >&2; fi; \
+				echo "hoverfocus: launchctl kickstart failed (rc $$rc)." >&2; \
 			fi; \
-		fi; \
+		else handle_strays warn ""; fi; \
 		echo "hoverfocus: not a GUI login session (launchctl managername: $$mgr); files are installed but the agent is not loaded." >&2; \
 		echo "To load it from this session, run:" >&2; \
 		echo "  sudo launchctl asuser $$(id -u) launchctl bootout gui/$$(id -u)/com.wilddog64.hoverfocus" >&2; \
@@ -116,6 +141,7 @@ install: bundle
 		echo "hoverfocus: agent still loaded after bootout; not bootstrapping" >&2; \
 		exit 1; \
 	fi; \
+	if ! handle_strays quit ""; then exit 1; fi; \
 	"$$LAUNCHCTL" bootstrap gui/$$(id -u) "$$AGENTDIR/com.wilddog64.hoverfocus.plist"
 
 uninstall:

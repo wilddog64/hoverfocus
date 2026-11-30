@@ -40,7 +40,7 @@ make install
 
 This installs `HoverFocus.app` into `~/Applications/` and registers a user LaunchAgent in `~/Library/LaunchAgents/com.wilddog64.hoverfocus.plist`. You can customize the target directories with `APPDIR` and `AGENTDIR`.
 
-Re-installing with `make install` while HoverFocus is running is safe: it unloads the existing agent and waits for it to stop before bootstrapping the new one.
+Re-installing with `make install` while HoverFocus is running is safe: it unloads the existing agent and waits for it to stop before bootstrapping the new one. It also quits a HoverFocus started by hand (not by launchd) so the new build is the one running, and stops with a message if that copy does not quit.
 
 From SSH, `make install` restarts an already-running HoverFocus with `launchctl kickstart` (no sudo); if HoverFocus is not running it prints the commands to load it.
 

@@ -17,7 +17,40 @@ mkdir -p "$APPDIR" "$AGENTDIR"
 
 CODESIGN="$root/stubs/codesign"
 OPENSSL="$root/stubs/openssl"
-export CODESIGN OPENSSL
+PGREP="$root/stubs/pgrep"
+KILL="$root/stubs/kill"
+export CODESIGN OPENSSL PGREP KILL
+[[ "$PGREP" == "$root/"* && "$KILL" == "$root/"* ]] || { echo "PGREP/KILL stubs are not under root" >&2; exit 1; }
+
+cat << 'EOF' > "$PGREP"
+#!/usr/bin/env bash
+# Capture: m4-air, macOS 26.5.2, 2026-11-29; pgrep -x -U <uid> hoverfocus lists app pids.
+root="__ROOT__"
+[ -f "$root/HF_TEST_ROOT" ] || exit 97
+{ printf 'pgrep'; printf ' %s' "$@"; printf '\n'; } >> "$root/stubs/pgrep.log"
+{ printf 'pgrep'; printf ' %s' "$@"; printf '\n'; } >> "$root/stubs/order.log"
+if [ -f "$root/stubs/pgrep_pids" ] && [ -s "$root/stubs/pgrep_pids" ]; then cat "$root/stubs/pgrep_pids"; exit 0; fi
+if [ -f "$root/stubs/pgrep.rc" ]; then exit "$(cat "$root/stubs/pgrep.rc")"; fi
+exit 1
+EOF
+cat << 'EOF' > "$KILL"
+#!/usr/bin/env bash
+root="__ROOT__"
+[ -f "$root/HF_TEST_ROOT" ] || exit 97
+{ printf 'kill'; printf ' %s' "$@"; printf '\n'; } >> "$root/stubs/kill.log"
+{ printf 'kill'; printf ' %s' "$@"; printf '\n'; } >> "$root/stubs/order.log"
+mode="${1:-}"; pid="${2:-}"
+[ -n "$pid" ] || exit 97
+[ -f "$root/stubs/agent_pid" ] && [ "$(cat "$root/stubs/agent_pid")" = "$pid" ] && exit 97
+[ -f "$root/stubs/pgrep_pids" ] && grep -Fxq "$pid" "$root/stubs/pgrep_pids" || exit 97
+case "$mode" in
+  -0) [ -f "$root/stubs/alive_$pid" ] ;;
+  -TERM) [ -f "$root/stubs/term_ignored_$pid" ] || rm -f "$root/stubs/alive_$pid"; exit 0 ;;
+  *) exit 97 ;;
+esac
+EOF
+sed -i '' "s|__ROOT__|$root|g" "$PGREP" "$KILL"
+chmod +x "$PGREP" "$KILL"
 
 # Stub launchctl in $root/bin
 # m4-air, macOS 26.5.2, 2026-11-23: print of a missing service rc 113; managername over SSH prints Background
@@ -29,6 +62,7 @@ if [ ! -f "$root/HF_TEST_ROOT" ]; then
     exit 97
 fi
 echo "$@" >> "$root/launchctl.log"
+echo "launchctl $@" >> "$root/stubs/order.log"
 
 cmd="${1:-}"
 case "$cmd" in
@@ -47,6 +81,7 @@ case "$cmd" in
         fi
         if [ "$loaded" -gt 0 ]; then
             echo $((loaded - 1)) > "$root/print_loaded"
+            if [ -f "$root/stubs/agent_pid" ]; then printf '\tstate = running\n\t\tstate = active\n\t\tpid = 4000099\n\tpid = %s\n' "$(cat "$root/stubs/agent_pid")"; fi
             exit 0
         else
             exit 113
@@ -279,7 +314,10 @@ reset_scratch() {
            "$root/security.state" "$root/security.import-noop" \
            "$root/codesign.authority" "$root/security.find-identity-rc" \
            "$root/req.cnf.seen" "$root/req_dir_mode" \
-           "$root/codesign.fail" "$root/codesign.fail-any" "$root/kickstart.fail"
+           "$root/codesign.fail" "$root/codesign.fail-any" "$root/kickstart.fail" \
+           "$root/stubs/pgrep_pids" "$root/stubs/pgrep.rc" "$root/stubs/agent_pid" \
+           "$root/stubs/pgrep.log" "$root/stubs/kill.log" "$root/stubs/order.log"
+    rm -f "$root/stubs/alive_"* "$root/stubs/term_ignored_"*
     mkdir -p "$root/home"
     export HOME="$root/home"
     APPDIR="$root/home/Applications"
@@ -290,6 +328,8 @@ reset_scratch() {
 }
 
 uid=$(id -u)
+if grep -n 'kill ' Makefile | grep -v '"$$KILL"'; then echo "Bare kill in Makefile" >&2; exit 1; fi
+if grep -n 'pgrep' Makefile | grep -v -e '"$$PGREP"' -e 'PGREP ?=' -e 'echo "'; then echo "Bare pgrep in Makefile" >&2; exit 1; fi
 expected_bootout="bootout gui/$uid/com.wilddog64.hoverfocus"
 expected_print="print gui/$uid/com.wilddog64.hoverfocus"
 expected_bootstrap="bootstrap gui/$uid $AGENTDIR/com.wilddog64.hoverfocus.plist"
@@ -925,6 +965,92 @@ grep -Fq "$expected_ssh_bootstrap" "$ssh_err"
 assert_no_sudo
 rm -f "$ssh_out" "$ssh_err"
 echo "case 13b: PASS"
+
+# F5 stray process scenarios.
+f5_fail() { echo "$*" >&2; exit 1; }
+f5_contains() { grep -Fq "$2" "$1" || f5_fail "$3"; }
+f5_absent() { if grep -Fq "$2" "$1"; then f5_fail "$3"; fi; }
+f5_before() {
+    awk -v first="$2" -v second="$3" 'index($0, first) { a=NR } index($0, second) { b=NR } END { if (a && b && a < b) exit 0; exit 1 }' "$1" || f5_fail "$4"
+}
+
+reset_scratch; echo 4000001 > "$root/stubs/pgrep_pids"; touch "$root/stubs/alive_4000001"
+install_out="$root/stubs/s1.out"; install_err="$root/stubs/s1.err"; make install APPDIR="$APPDIR" AGENTDIR="$AGENTDIR" LAUNCHCTL="$LAUNCHCTL" HOME="$HOME" CODESIGN="$CODESIGN" OPENSSL="$OPENSSL" >"$install_out" 2>"$install_err"
+f5_contains "$install_out" 'hoverfocus: quit a HoverFocus that launchd did not start (pid 4000001)' 'S1: missing quit line'
+f5_before "$root/stubs/order.log" 'kill -TERM 4000001' 'launchctl bootstrap' 'S1: quit did not precede bootstrap'
+launch_calls=$(grep '^launchctl ' "$root/stubs/order.log" | sed 's/^launchctl //' | sed 's/ .*//' | tr '\n' ' ')
+[ "$launch_calls" = 'managername bootout print bootstrap ' ] || f5_fail 'S1: unexpected launchctl call sequence'
+echo 'S1 GUI stray: PASS'
+
+reset_scratch; echo 4000001 > "$root/stubs/pgrep_pids"; touch "$root/stubs/alive_4000001" "$root/stubs/term_ignored_4000001"; STRAY_WAIT_TRIES=3
+export STRAY_WAIT_TRIES
+install_err="$root/stubs/s2.err"; rc=0; make install APPDIR="$APPDIR" AGENTDIR="$AGENTDIR" LAUNCHCTL="$LAUNCHCTL" HOME="$HOME" CODESIGN="$CODESIGN" OPENSSL="$OPENSSL" >"$root/stubs/s2.out" 2>"$install_err" || rc=$?
+[ "$rc" -ne 0 ] || f5_fail 'S2: make install unexpectedly succeeded'
+if grep -q 'bootstrap' "$root/launchctl.log"; then f5_fail 'S2: bootstrapped with a live stray'; fi
+f5_contains "$install_err" 'pid 4000001) did not quit' 'S2: missing did-not-quit message'
+[ "$(grep -c 'kill -TERM 4000001' "$root/stubs/kill.log")" -eq 1 ] || f5_fail 'S2: expected one TERM'
+wait_polls=$(grep -c 'kill -0 4000001' "$root/stubs/kill.log")
+[ "$wait_polls" -ge 1 ] || f5_fail 'S2: expected at least one poll'
+[ "$wait_polls" -le 3 ] || f5_fail 'S2: exceeded STRAY_WAIT_TRIES polls'
+echo 'S2 GUI TERM ignored: PASS'
+unset STRAY_WAIT_TRIES
+
+reset_scratch; echo Background > "$root/managername"; echo 1 > "$root/print_loaded"; echo 4000002 > "$root/stubs/agent_pid"; printf '4000002\n4000001\n' > "$root/stubs/pgrep_pids"; touch "$root/stubs/alive_4000001"
+make install APPDIR="$APPDIR" AGENTDIR="$AGENTDIR" LAUNCHCTL="$LAUNCHCTL" HOME="$HOME" CODESIGN="$CODESIGN" OPENSSL="$OPENSSL" >"$root/stubs/s3.out" 2>"$root/stubs/s3.err"
+f5_absent "$root/stubs/kill.log" '4000002' 'S3: agent pid was signalled'
+f5_absent "$root/stubs/kill.log" '4000099' 'S3: decoy pid was signalled'
+f5_before "$root/stubs/order.log" 'kill -TERM 4000001' 'launchctl kickstart' 'S3: quit did not precede kickstart'
+[ "$(grep -c '^print ' "$root/launchctl.log")" -eq 1 ] || f5_fail 'S3: expected exactly one print'
+echo 'S3 SSH loaded agent: PASS'
+
+reset_scratch; echo Background > "$root/managername"; echo 1 > "$root/print_loaded"; echo 4000001 > "$root/stubs/pgrep_pids"; touch "$root/stubs/alive_4000001"
+make install APPDIR="$APPDIR" AGENTDIR="$AGENTDIR" LAUNCHCTL="$LAUNCHCTL" HOME="$HOME" CODESIGN="$CODESIGN" OPENSSL="$OPENSSL" >"$root/stubs/s4.out" 2>"$root/stubs/s4.err"
+f5_contains "$root/stubs/kill.log" 'kill -TERM 4000001' 'S4: missing TERM'
+f5_before "$root/stubs/order.log" 'kill -TERM 4000001' 'launchctl kickstart' 'S4: quit did not precede kickstart'
+echo 'S4 SSH loaded without pid: PASS'
+
+reset_scratch; echo Background > "$root/managername"; echo 4000001 > "$root/stubs/pgrep_pids"; touch "$root/stubs/alive_4000001"
+make install APPDIR="$APPDIR" AGENTDIR="$AGENTDIR" LAUNCHCTL="$LAUNCHCTL" HOME="$HOME" CODESIGN="$CODESIGN" OPENSSL="$OPENSSL" >"$root/stubs/s5.out" 2>"$root/stubs/s5.err"
+f5_absent "$root/stubs/kill.log" 'kill ' 'S5: not-loaded branch signalled a process'
+f5_contains "$root/stubs/s5.err" 'pid 4000001) is still running the old build' 'S5: missing old-build warning'
+f5_before "$root/stubs/s5.err" 'pid 4000001)' 'not a GUI login session' 'S5: warning did not precede SSH instructions'
+echo 'S5 SSH not loaded: PASS'
+
+reset_scratch; echo 2 > "$root/stubs/pgrep.rc"; rc=0; make install APPDIR="$APPDIR" AGENTDIR="$AGENTDIR" LAUNCHCTL="$LAUNCHCTL" HOME="$HOME" CODESIGN="$CODESIGN" OPENSSL="$OPENSSL" >"$root/stubs/s6.out" 2>"$root/stubs/s6.err" || rc=$?
+[ "$rc" -ne 0 ] || f5_fail 'S6: make install unexpectedly succeeded'
+if grep -q 'bootstrap' "$root/launchctl.log"; then f5_fail 'S6: bootstrapped after pgrep error'; fi
+f5_contains "$root/stubs/s6.err" 'could not list running HoverFocus processes (pgrep rc 2)' 'S6: missing could-not-list message'
+echo 'S6 pgrep error: PASS'
+
+reset_scratch; make install APPDIR="$APPDIR" AGENTDIR="$AGENTDIR" LAUNCHCTL="$LAUNCHCTL" HOME="$HOME" CODESIGN="$CODESIGN" OPENSSL="$OPENSSL" >"$root/stubs/s7.out" 2>"$root/stubs/s7.err"
+f5_contains "$root/stubs/pgrep.log" "pgrep -x -U $uid hoverfocus" 'S7: missing pgrep call'
+f5_absent "$root/stubs/order.log" 'kill ' 'S7: unexpectedly called kill'
+[ "$(grep '^launchctl ' "$root/stubs/order.log" | wc -l | tr -d ' ')" -eq 4 ] || f5_fail 'S7: unexpected launchctl call count'
+echo 'S7 no strays: PASS'
+
+reset_scratch; echo Background > "$root/managername"; echo 1 > "$root/print_loaded"; echo 4000002 > "$root/stubs/agent_pid"; printf '4000002\n4000001\n' > "$root/stubs/pgrep_pids"; touch "$root/stubs/alive_4000001" "$root/kickstart.fail"
+make install APPDIR="$APPDIR" AGENTDIR="$AGENTDIR" LAUNCHCTL="$LAUNCHCTL" HOME="$HOME" CODESIGN="$CODESIGN" OPENSSL="$OPENSSL" >"$root/stubs/s8.out" 2>"$root/stubs/s8.err"
+f5_contains "$root/stubs/s8.err" 'no HoverFocus is running now' 'S8: missing no-running message'
+f5_absent "$root/stubs/kill.log" '4000002' 'S8: agent pid was signalled'
+f5_absent "$root/stubs/kill.log" '4000099' 'S8: decoy pid was signalled'
+[ "$(grep -c 'kill -TERM 4000001' "$root/stubs/kill.log")" -eq 1 ] || f5_fail 'S8: expected exactly one TERM'
+echo 'S8 kickstart fails after quit: PASS'
+
+reset_scratch; printf '4000001\n4000003\n' > "$root/stubs/pgrep_pids"; touch "$root/stubs/alive_4000001" "$root/stubs/alive_4000003"
+make install APPDIR="$APPDIR" AGENTDIR="$AGENTDIR" LAUNCHCTL="$LAUNCHCTL" HOME="$HOME" CODESIGN="$CODESIGN" OPENSSL="$OPENSSL" >"$root/stubs/s9.out" 2>"$root/stubs/s9.err"
+f5_contains "$root/stubs/s9.out" 'pid 4000001)' 'S9: missing first quit line'
+f5_contains "$root/stubs/s9.out" 'pid 4000003)' 'S9: missing second quit line'
+[ "$(grep -c 'kill -TERM' "$root/stubs/kill.log")" -eq 2 ] || f5_fail 'S9: expected two TERM calls'
+f5_before "$root/stubs/order.log" 'kill -TERM 4000001' 'launchctl bootstrap' 'S9: first quit did not precede bootstrap'
+f5_before "$root/stubs/order.log" 'kill -TERM 4000003' 'launchctl bootstrap' 'S9: second quit did not precede bootstrap'
+echo 'S9 two strays: PASS'
+
+reset_scratch; echo Background > "$root/managername"; echo 1 > "$root/print_loaded"; touch "$root/kickstart.fail"
+make install APPDIR="$APPDIR" AGENTDIR="$AGENTDIR" LAUNCHCTL="$LAUNCHCTL" HOME="$HOME" CODESIGN="$CODESIGN" OPENSSL="$OPENSSL" >"$root/stubs/s10.out" 2>"$root/stubs/s10.err"
+f5_absent "$root/stubs/s10.err" 'no HoverFocus is running now' 'S10: false no-running message without a quit'
+f5_contains "$root/stubs/s10.err" 'launchctl kickstart failed' 'S10: missing kickstart failure message'
+f5_contains "$root/stubs/s10.err" "sudo launchctl asuser $uid launchctl bootstrap gui/$uid '$AGENTDIR/com.wilddog64.hoverfocus.plist'" 'S10: missing SSH load instructions'
+echo 'S10 SSH kickstart fails without strays: PASS'
 
 # Case 14a: named identity explains the Keychain prompt
 reset_scratch
