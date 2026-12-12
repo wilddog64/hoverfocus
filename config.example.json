@@ -1,0 +1,15 @@
+{
+  "dwellMs" : 150,
+  "enabled" : true,
+  "focusIndicator" : true,
+  "ignoreApps" : [
+
+  ],
+  "ignoreWhenButtonDown" : true,
+  "menuBarIcon" : "auto",
+  "pauseModifier" : "function",
+  "raiseApps" : [
+
+  ],
+  "stillnessPx" : 4
+}
